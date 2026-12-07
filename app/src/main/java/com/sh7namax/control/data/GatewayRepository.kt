@@ -49,7 +49,8 @@ class GatewayRepository(context: Context) {
     val walletState: StateFlow<WalletConfigDto> = _walletState.asStateFlow()
 
     private val _walletsMapState = MutableStateFlow(loadSavedWalletsMap())
-    val walletsMapState: StateFlow> = repo.walletsMapState
+    val walletsMapState: StateFlow> = _walletsMapState.asStateFlow()
+
     private val _autoApproveEnabled = MutableStateFlow(prefs.getBoolean("auto_approve", true))
     val autoApproveEnabled: StateFlow<Boolean> = _autoApproveEnabled.asStateFlow()
 
