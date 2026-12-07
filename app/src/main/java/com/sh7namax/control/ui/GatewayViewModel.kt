@@ -39,7 +39,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val walletState: StateFlow<WalletConfigDto> = repo.walletState
-   val walletsMapState: StateFlow> = repo.walletsMapState
+    val walletsMapState: StateFlow> = repo.walletsMapState
     val autoApproveEnabled: StateFlow<Boolean> = repo.autoApproveEnabled
 
     private val _clientsOverview = MutableStateFlow<List<ClientOverviewDto>>(emptyList())
