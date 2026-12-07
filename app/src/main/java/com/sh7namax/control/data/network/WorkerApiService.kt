@@ -19,6 +19,12 @@ interface WorkerApiService {
         @Header("X-Admin-Key") headerKey: String = WorkerConfig.ADMIN_KEY
     ): PendingDepositsResponse
 
+    @GET("api/admin/clients-overview")
+    suspend fun getClientsOverview(
+        @Query("adminKey") adminKey: String = WorkerConfig.ADMIN_KEY,
+        @Header("X-Admin-Key") headerKey: String = WorkerConfig.ADMIN_KEY
+    ): ClientsOverviewResponse
+
     @POST("api/admin/decide-deposit")
     suspend fun decideDeposit(
         @Body body: DecideDepositRequest,
@@ -34,6 +40,18 @@ interface WorkerApiService {
     @POST("api/apk/incoming-payment")
     suspend fun sendIncomingPaymentMatch(
         @Body body: IncomingPaymentMatchRequest,
+        @Header("X-Admin-Key") headerKey: String = WorkerConfig.ADMIN_KEY
+    ): ApiActionResponse
+
+    @POST("/")
+    suspend fun refundClientOrder(
+        @Body body: RefundOrderRequest,
+        @Header("X-Admin-Key") headerKey: String = WorkerConfig.ADMIN_KEY
+    ): ApiActionResponse
+
+    @POST("/")
+    suspend fun adjustClientBalance(
+        @Body body: AdjustBalanceRequest,
         @Header("X-Admin-Key") headerKey: String = WorkerConfig.ADMIN_KEY
     ): ApiActionResponse
 }
