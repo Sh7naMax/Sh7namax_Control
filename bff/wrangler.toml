@@ -1,0 +1,19 @@
+name = "sh7namax-admin-bff"
+main = "bff-worker.mjs"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+# Replace the placeholder ID before remote deployment; it is not a secret.
+# BACKEND_ADMIN_KEY must match the Worker ADMIN_KEY; set both with wrangler secret put.
+# Protect this Worker with a Cloudflare Access application and an MFA-required policy.
+# CF_ACCESS_MFA_CLAIM is optional when the Access policy enforces MFA but the JWT omits amr.
+[[kv_namespaces]]
+binding = "BFF_KV"
+id = "00000000000000000000000000000000"
+
+[vars]
+# WORKER_BASE_URL = ""
+# CF_ACCESS_TEAM_DOMAIN = ""
+# CF_ACCESS_AUD = ""
+# ADMIN_ALLOWED_ORIGINS = ""
+# CF_ACCESS_MFA_CLAIM = ""
