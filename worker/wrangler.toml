@@ -1,0 +1,27 @@
+name = "sh7namax-worker"
+main = "worker.mjs"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+# Replace the placeholder IDs before remote deployment; they are not secrets.
+# Apply the supplied schema with:
+# From the repository root:
+# npx wrangler d1 execute sh7namax-db --local --config worker/wrangler.toml --file worker/schema.sql
+# npx wrangler d1 execute sh7namax-db --remote --config worker/wrangler.toml --file worker/schema.sql
+# For a same-origin site, route /api/* and /health on the site hostname to this Worker.
+# Set secrets with: npx wrangler secret put NAME (see ENV-AND-SECRETS.md).
+# If TURNSTILE_SECRET_KEY is set, auth clients send turnstile_token or CF-Turnstile-Response.
+[[d1_databases]]
+binding = "DB"
+database_name = "sh7namax-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "00000000000000000000000000000000"
+
+[vars]
+# SITE_ALLOWED_ORIGINS = ""
+# RESEND_FROM_EMAIL = ""
+# SITE_URL = ""
+# GOOGLE_REDIRECT_URI = ""
