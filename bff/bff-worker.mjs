@@ -27,6 +27,7 @@ function keyOf(request) { const value = request.headers.get('Idempotency-Key'); 
 function requestId(request) { const value = request.headers.get('X-Request-ID'); return value && uuid(value) ? value.toLowerCase() : value ? null : crypto.randomUUID(); }
 function text(value, max = 255) { if (typeof value !== 'string') return ''; const v = value.trim(); return v.length <= max && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(v) ? v : ''; }
 function cookie(request) { const header = request.headers.get('Cookie') || ''; for (const part of header.split(';')) { const [name, ...rest] = part.trim().split('='); if (name === COOKIE) return rest.join('='); } return ''; }
+function clearSessionCookie() { return `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`; }
 function originHeaders(request, env) {
   const origin = request.headers.get('Origin');
   const allowed = new Set(String(env.ADMIN_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean));
@@ -92,7 +93,9 @@ async function accessJwt(request, env) {
 
 async function existingSession(request, env) {
   const token = cookie(request); if (!token || token.length > 256) return null;
-  const key = `session:${await digest(token)}`, saved = await kvGet(env, key);
+  const tokenHash = await digest(token), key = `session:${tokenHash}`;
+  if (await kvGet(env, `revoked:${tokenHash}`)) return null;
+  const saved = await kvGet(env, key);
   if (!saved || saved.expires_at <= Date.now()) return null;
   return { ...saved, key };
 }
@@ -106,6 +109,38 @@ async function bootstrap(request, env) {
   return { ...ok({ csrf_token: csrf, expires_at: expires }), cookie: `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${SESSION_TTL}` };
 }
 function csrfValid(request, session) { return equal(request.headers.get('X-CSRF-Token') || request.headers.get('X-CSRF'), session.csrf); }
+async function logout(request, env) {
+  if (!env.BFF_KV) return error(503, 'session_unavailable', 'تخزين جلسات الإدارة غير مهيأ.');
+  const key = keyOf(request); if (!key) return bad('invalid_idempotency_key', 'مفتاح Idempotency-Key يجب أن يكون UUIDv4.');
+  const token = cookie(request); if (!token || token.length > 256) return unauthorized();
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_BODY) return error(413, 'payload_too_large', 'حجم الطلب أكبر من المسموح.');
+  const raw = await request.text(); if (bytes(raw).length > MAX_BODY) return error(413, 'payload_too_large', 'حجم الطلب أكبر من المسموح.');
+  let body = {};
+  if (raw.trim()) {
+    const type = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json') return bad('invalid_json', 'أرسل جسمًا بصيغة JSON.');
+    try { body = JSON.parse(raw); } catch { return bad('invalid_json', 'تعذّر قراءة JSON.'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return bad('invalid_payload', 'جسم الطلب يجب أن يكون كائنًا.');
+  }
+  const fingerprint = await digest(`${request.method}\n${new URL(request.url).pathname}\n${raw}`), tokenHash = await digest(token), cacheKey = `logout:${tokenHash}:${key}`, lockKey = `logout:${tokenHash}:${key}`;
+  if (localLocks.has(lockKey)) return localLocks.get(lockKey) !== fingerprint ? conflict('payload_mismatch', 'هذا المفتاح استُخدم مع جسم مختلف.') : conflict('idempotency_pending', 'هذا المفتاح قيد التنفيذ.');
+  localLocks.set(lockKey, fingerprint);
+  try {
+    const saved = await kvGet(env, cacheKey), csrf = request.headers.get('X-CSRF-Token') || request.headers.get('X-CSRF');
+    if (saved && saved.fingerprint !== fingerprint) return conflict('payload_mismatch', 'هذا المفتاح استُخدم مع جسم مختلف.');
+    if (saved) {
+      if (!csrf || !equal(await digest(csrf), saved.csrf_hash)) return forbidden('رمز CSRF غير صالح.');
+      return { ...ok({ logged_out: true }), cookie: clearSessionCookie() };
+    }
+    const session = await existingSession(request, env); if (!session) return unauthorized();
+    if (!csrfValid(request, session)) return forbidden('رمز CSRF غير صالح.');
+    if (Object.keys(body).length) return bad('invalid_payload', 'تسجيل الخروج لا يقبل حقولًا إضافية.');
+    await kvPut(env, `revoked:${tokenHash}`, { expires_at: session.expires_at }, Math.max(1, Math.ceil((session.expires_at - Date.now()) / 1000)));
+    await env.BFF_KV.delete(session.key);
+    await kvPut(env, cacheKey, { fingerprint, csrf_hash: await digest(csrf), response: { logged_out: true } }, IDEMPOTENCY_TTL);
+    return { ...ok({ logged_out: true }), cookie: clearSessionCookie() };
+  } finally { localLocks.delete(lockKey); }
+}
 function validateMutation(path, body) {
   if (['auto_approve', 'sms', 'sms_text', 'sms_body', 'credit', 'balance', 'balance_minor'].some((key) => Object.hasOwn(body, key))) return bad('invalid_payload', 'هذه الحقول غير مسموحة.');
   if (path === '/bff/wallets') {
@@ -170,6 +205,7 @@ async function route(request, env, id) {
   if (method === 'GET' && path === '/health') { try { if (!env.BFF_KV) throw new Error('missing KV'); await env.BFF_KV.get('health:probe'); return ok({ service: 'sh7namax-admin-bff', kv: true }); } catch { return error(503, 'not_ready', 'الخدمة غير جاهزة.'); } }
   if (method === 'GET' && path === '/bff/session') return bootstrap(request, env);
   if (!path.startsWith('/bff/')) return error(404, 'not_found', 'المسار غير موجود.');
+  if (method === 'POST' && path === '/bff/logout') return logout(request, env);
   const session = await existingSession(request, env); if (!session) return unauthorized();
   const target = routes[`${method} ${path}`]; if (!target) return error(404, 'not_found', 'المسار غير موجود.');
   if (method === 'GET') return upstream(request, env, target, session, id, null);

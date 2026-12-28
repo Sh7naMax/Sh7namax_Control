@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#07131b">
   <meta name="description" content="Sh7naMax — منصة عربية للشحن والخدمات الرقمية، ببيانات حية من الخادم.">
+  <!-- Worker is same-origin: route /api/* and /health to the Worker; keep worker-url empty. -->
   <meta name="worker-url" content="">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; script-src-attr 'none'; style-src-attr 'none'; img-src 'self' data:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; script-src-attr 'none'; style-src-attr 'none'; img-src 'self' data:; connect-src 'self';">
   <title>Sh7naMax | شحن وخدمات رقمية</title>
   <link rel="icon" href="/assets/icon-192.png" type="image/png">
   <link rel="manifest" href="/manifest.webmanifest">

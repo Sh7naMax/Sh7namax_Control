@@ -151,6 +151,9 @@ CREATE TABLE IF NOT EXISTS gateways (
   status TEXT NOT NULL DEFAULT 'unknown',
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+INSERT OR IGNORE INTO gateways (key, label, status) VALUES
+  ('orders', 'الطلبات', 'unknown'),
+  ('payments', 'المدفوعات', 'unknown');
 
 CREATE TABLE IF NOT EXISTS audit_log (
   id TEXT PRIMARY KEY,

@@ -293,8 +293,10 @@ async function googleCallback(request, env) {
   await env.KV.delete(`oauth:${state}`);
   const tokenResponse = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: saved.redirect, grant_type: 'authorization_code', code_verifier: saved.verifier }) });
   if (!tokenResponse.ok) return error(502, 'google_unavailable', 'تعذّر تسجيل Google.');
-  const token = await tokenResponse.json();
-  const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${token.access_token}` } });
+  let token; try { token = await tokenResponse.json(); } catch { return error(502, 'google_unavailable', 'استجابة Google غير صالحة.'); }
+  const accessToken = text(token?.access_token, 4096);
+  if (!accessToken) return error(502, 'google_unavailable', 'رمز وصول Google غير متاح.');
+  const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${accessToken}` } });
   if (!profileResponse.ok) return error(502, 'google_unavailable', 'تعذّر التحقق من حساب Google.');
   const profile = await profileResponse.json();
   const address = email(profile.email);
@@ -363,6 +365,13 @@ async function createDeposit(env, user, body) {
 function pagination(url) { const rawLimit = url.searchParams.get('limit'), rawOffset = url.searchParams.get('offset'); const limit = rawLimit === null ? 50 : Number(rawLimit), offset = rawOffset === null ? 0 : Number(rawOffset); return { limit: Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : 50, offset: Number.isInteger(offset) && offset >= 0 ? offset : 0 }; }
 function adminActor(request) { return text(request.headers.get('X-Admin-Subject'), 200) || 'admin'; }
 function adminEmail(request) { return text(request.headers.get('X-Admin-Email'), 254); }
+function adminAuthorization(request, env) {
+  if (!env.ADMIN_KEY) return error(503, 'admin_unavailable', 'المفتاح الإداري غير مهيأ.');
+  const supplied = request.headers.get('X-Admin-Key');
+  if (!supplied) return unauthorized();
+  if (!equal(supplied, env.ADMIN_KEY)) return forbidden();
+  return null;
+}
 async function gateway(env) {
   const [gateways, pending, wallets, orders] = await Promise.all([
     rows(env.DB, 'SELECT key,label,status,updated_at FROM gateways ORDER BY key'),
@@ -374,7 +383,11 @@ async function gateway(env) {
 }
 async function clients(env) { const [users, verified, orders, deposits] = await Promise.all([row(env.DB, 'SELECT COUNT(*) AS count FROM users'), row(env.DB, 'SELECT COUNT(*) AS count FROM users WHERE email_verified = 1'), row(env.DB, 'SELECT COUNT(*) AS count FROM orders'), row(env.DB, 'SELECT COUNT(*) AS count FROM deposits')]); return ok({ users: users?.count || 0, verified_users: verified?.count || 0, orders: orders?.count || 0, deposits: deposits?.count || 0 }); }
 async function incoming(env, url) { const { limit, offset } = pagination(url); const status = text(url.searchParams.get('status'), 50); const where = status ? ' WHERE status = ?' : ''; const args = status ? [status, limit, offset] : [limit, offset]; return ok({ items: await rows(env.DB, `SELECT id,provider,external_id,amount_minor,currency,reference,status,received_at FROM payment_events${where} ORDER BY received_at DESC,id DESC LIMIT ? OFFSET ?`, ...args), read_only: true }); }
-async function audit(env, url) { const { limit, offset } = pagination(url); const items = await rows(env.DB, 'SELECT id,actor,action,entity_type,entity_id,details,created_at FROM audit_log ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', limit, offset); return ok({ items: items.map((i) => ({ ...i, details: JSON.parse(i.details || '{}') })), read_only: true }); }
+function auditDetails(value) {
+  try { const parsed = JSON.parse(value || '{}'); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; }
+  catch { return {}; }
+}
+async function audit(env, url) { const { limit, offset } = pagination(url); const items = await rows(env.DB, 'SELECT id,actor,action,entity_type,entity_id,details,created_at FROM audit_log ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', limit, offset); return ok({ items: items.map((i) => ({ ...i, details: auditDetails(i.details) })), read_only: true }); }
 async function updateWallets(env, request, body) {
   const entries = walletEntries(body);
   if (!entries) return bad('invalid_payload', 'المحافظ المسموحة فقط: vf_cash, instapay, or_cash, et_cash, we_pay.');
@@ -392,19 +405,17 @@ async function decideDeposit(env, request, body, key) {
   if (!deposit) return notFound('الإيداع غير موجود.');
   if (deposit.status !== 'pending') return conflict('deposit_already_decided', 'تمت مراجعة الإيداع بالفعل.');
   const actor = adminActor(request), status = decision === 'approve' ? 'approved' : 'rejected';
+  // Manual approval changes review status only; it never credits users.balance_minor.
+  const balancePolicy = 'unchanged_manual_review_only';
   const result = await env.DB.batch([
     env.DB.prepare("UPDATE deposits SET status = ?, reason = ?, review_note = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, decision_key = ? WHERE id = ? AND status = 'pending'").bind(status, reason || null, note || null, actor, key, id),
-    env.DB.prepare('INSERT INTO audit_log (id,actor,action,entity_type,entity_id,details) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM deposits WHERE id = ? AND decision_key = ?)').bind(crypto.randomUUID(), actor, `deposit.${status}`, 'deposit', id, JSON.stringify({ decision, reason: reason || null, review_note: note || null }), id, key),
+    env.DB.prepare('INSERT INTO audit_log (id,actor,action,entity_type,entity_id,details) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM deposits WHERE id = ? AND decision_key = ?)').bind(crypto.randomUUID(), actor, `deposit.${status}`, 'deposit', id, JSON.stringify({ decision, reason: reason || null, review_note: note || null, balance_policy: balancePolicy, balance_minor_changed: false }), id, key),
   ]);
   if (!Number(result[0]?.meta?.changes || 0)) return conflict('deposit_already_decided', 'تمت مراجعة الإيداع بالفعل.');
-  return ok({ deposit: await row(env.DB, 'SELECT id,status,reason,review_note,reviewed_by,reviewed_at FROM deposits WHERE id = ?', id) });
+  return ok({ deposit: await row(env.DB, 'SELECT id,status,reason,review_note,reviewed_by,reviewed_at FROM deposits WHERE id = ?', id), balance_policy: balancePolicy, balance_minor_changed: false });
 }
 
 async function internal(request, env, path, url, raw, body, key) {
-  if (!env.ADMIN_KEY) return error(503, 'admin_unavailable', 'المفتاح الإداري غير مهيأ.');
-  const supplied = request.headers.get('X-Admin-Key');
-  if (!supplied) return unauthorized();
-  if (!equal(supplied, env.ADMIN_KEY)) return forbidden();
   const suffix = path.replace(/^\/(?:internal|api)\/admin/, '');
   if (request.method === 'GET') {
     if (suffix === '/gateway/state') return gateway(env);
@@ -436,8 +447,7 @@ async function route(request, env) {
   if (method === 'GET' && path === '/api/deposits') { const user = await authenticate(request, env); if (!user) return unauthorized(); const { limit, offset } = pagination(url); return ok({ items: await rows(env.DB, 'SELECT * FROM deposits WHERE user_id = ? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', user.id, limit, offset) }); }
   if (path.startsWith('/internal/admin') || path.startsWith('/api/admin')) {
     if (method !== 'GET' && method !== 'POST' && method !== 'PUT') return error(405, 'method_not_allowed', 'الطريقة غير مدعومة.');
-    if (!env.ADMIN_KEY) return error(503, 'admin_unavailable', 'المفتاح الإداري غير مهيأ.');
-    const supplied = request.headers.get('X-Admin-Key'); if (!supplied) return unauthorized(); if (!equal(supplied, env.ADMIN_KEY)) return forbidden();
+    const authorization = adminAuthorization(request, env); if (authorization) return authorization;
     if (method === 'GET') return internal(request, env, path, url, '', null, null);
     const key = keyOf(request); if (!key) return bad('invalid_idempotency_key', 'مفتاح Idempotency-Key يجب أن يكون UUIDv4.');
     const parsed = await readJson(request); if (parsed.failure) return parsed.failure;

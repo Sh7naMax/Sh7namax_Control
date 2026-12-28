@@ -1,4 +1,8 @@
-import { api, ApiError, workerUrl } from './api.js';
+import { api as requestApi, ApiError, workerUrl } from './api.js';
+
+const sameOriginWorker = new URL(workerUrl('/api/catalog')).origin === window.location.origin;
+function api(path, options) { return sameOriginWorker ? requestApi(path, options) : Promise.reject(new ApiError('يجب أن يكون الوركر على نفس أصل الموقع.', 403, 'worker_origin')); }
+let ordersRequest = null, suppressOrdersRouteRefresh = false;
 
 const state = { route: 'home', category: '', catalog: null, offers: null, ads: null, payments: null, token: '', user: null, authMode: 'login', package: null, resetToken: '', resetEmail: '' };
 const views = new Set(['home', 'catalog', 'offers', 'payments', 'orders', 'account']);
@@ -25,7 +29,7 @@ function route() {
   for (const view of $$('[data-view]')) view.hidden = view.dataset.view !== state.route;
   for (const link of $$('[data-nav]')) { if (link.dataset.nav === state.route) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
   $('#navigation').classList.remove('open'); $('[data-action="menu"]').setAttribute('aria-expanded', 'false');
-  if (state.route === 'orders' && state.token) loadUserOrders();
+  if (state.route === 'orders' && state.token) { if (suppressOrdersRouteRefresh) suppressOrdersRouteRefresh = false; else loadUserOrders(); }
 }
 
 function renderCatalog() {
@@ -86,12 +90,19 @@ function openOrder(packageId) {
   const pkg = state.catalog?.packages?.find((item) => item.id === packageId); if (!pkg) return;
   if (!state.token) { globalMessage('يلزم تسجيل الدخول قبل إنشاء طلب.', 'error'); window.location.hash = 'account'; return; }
   state.package = pkg; const dialog = $('#order-dialog'), quantity = $('input[name="quantity"]', dialog); const limits = state.catalog?.limits;
-  if (limits) { quantity.min = String(limits.quantity_min); quantity.max = String(limits.quantity_max); quantity.value = String(limits.quantity_min); }
-  $('[data-order-title]').textContent = pkg.title; $('[data-order-price]').textContent = money(pkg.price_minor, pkg.currency); message('order', ''); dialog.showModal();
+  const min = Number.isSafeInteger(limits?.quantity_min) && limits.quantity_min > 0 ? limits.quantity_min : null;
+  const max = Number.isSafeInteger(limits?.quantity_max) && limits.quantity_max > 0 && (min === null || limits.quantity_max >= min) ? limits.quantity_max : null;
+  quantity.removeAttribute('min'); quantity.removeAttribute('max'); quantity.value = '';
+  if (min !== null) { quantity.min = String(min); quantity.value = String(min); }
+  if (max !== null) quantity.max = String(max);
+  quantity.placeholder = 'أدخل الكمية';
+  $('[data-order-title]').textContent = pkg.title; $('[data-order-price]').textContent = money(pkg.price_minor, pkg.currency);
+  message('order', min === null && max === null ? 'حدود الكمية غير متاحة حاليًا؛ أدخل كمية صحيحة وسيتم التحقق منها من الخادم.' : ''); dialog.showModal();
 }
 
 async function loadPublic() {
   renderCatalog(); renderOffers(); renderAds(); renderPayments();
+  if (!sameOriginWorker) { state.catalog = { items: [], packages: [], categories: [] }; state.offers = { items: [] }; state.ads = { items: [] }; state.payments = { wallets: [] }; renderCatalog(); renderOffers(); renderAds(); renderPayments(); globalMessage('يجب أن يكون الوركر على نفس أصل الموقع؛ لا يُسمح بنطاق فرعي منفصل في هذه النسخة.', 'error'); return; }
   const results = await Promise.allSettled([api('/api/catalog'), api('/api/offers'), api('/api/ads'), api('/api/payments/public')]);
   const [catalog, offers, ads, payments] = results;
   if (catalog.status === 'fulfilled') state.catalog = catalog.value; else state.catalog = { items: [], packages: [], categories: [] };
@@ -101,7 +112,12 @@ async function loadPublic() {
   renderCatalog(); renderOffers(); renderAds(); renderPayments();
   if (results.some((result) => result.status === 'rejected')) globalMessage('تعذّر تحميل بعض البيانات الحية. تحقق من اتصال الخادم وحاول تحديث الصفحة يدويًا.', 'error');
 }
-async function loadUserOrders() { if (!state.token) return; try { const data = await api('/api/orders', { token: state.token }); renderOrders(data.items || []); } catch (cause) { message('track', failure(cause), 'error'); } }
+function loadUserOrders() {
+  if (!state.token) return Promise.resolve();
+  if (ordersRequest) return ordersRequest;
+  ordersRequest = (async () => { try { const data = await api('/api/orders', { token: state.token }); renderOrders(data.items || []); } catch (cause) { message('track', failure(cause), 'error'); } })().finally(() => { ordersRequest = null; });
+  return ordersRequest;
+}
 async function authSubmit(form) {
   const data = new FormData(form), body = { email: String(data.get('email') || '').trim() };
   if (state.authMode === 'register') { body.name = String(data.get('name') || '').trim(); body.password = String(data.get('password') || ''); }
@@ -115,7 +131,7 @@ async function authSubmit(form) {
 async function sendOtp() { const form = $('[data-form="otp"]'), data = new FormData(form); message('otp', ''); try { await api('/api/auth/otp/send', { method: 'POST', body: { email: String(data.get('email') || '').trim(), purpose: String(data.get('purpose') || 'verify') } }); message('otp', 'تم إرسال الرمز إذا كانت الخدمة مهيأة.', 'success'); } catch (cause) { message('otp', failure(cause), 'error'); } }
 async function otpSubmit(form) { const data = new FormData(form), email = String(data.get('email') || '').trim(), purpose = String(data.get('purpose') || 'verify'), code = String(data.get('code') || ''); setBusy(form, true); try { const result = await api('/api/auth/otp/verify', { method: 'POST', body: { email, purpose, code } }); message('otp', 'تم التحقق بنجاح.', 'success'); if (purpose === 'reset') { state.resetToken = result.reset_token; state.resetEmail = email; $('[data-form="reset"]').hidden = false; } } catch (cause) { message('otp', failure(cause), 'error'); } finally { setBusy(form, false); } }
 async function resetSubmit(form) { const data = new FormData(form); setBusy(form, true); try { await api('/api/auth/reset-password', { method: 'POST', body: { email: state.resetEmail, reset_token: state.resetToken, password: String(data.get('password') || '') } }); message('reset', 'تم تغيير كلمة المرور.', 'success'); state.resetToken = ''; $('[data-form="reset"]').hidden = true; } catch (cause) { message('reset', failure(cause), 'error'); } finally { setBusy(form, false); } }
-async function orderSubmit(form) { if (!state.package || !state.token) return; const data = new FormData(form), body = { package_id: state.package.id, quantity: Number(data.get('quantity')), target: String(data.get('target') || '').trim(), notes: String(data.get('notes') || '').trim() }; if (!body.target) delete body.target; if (!body.notes) delete body.notes; setBusy(form, true); try { const result = await api('/api/orders', { method: 'POST', body, token: state.token }); $('#order-dialog').close(); $('[data-form="track"] input[name="order_id"]').value = result.order.id; window.location.hash = 'orders'; renderOrderStatus(result.order); globalMessage(`تم إنشاء الطلب: ${result.order.id}`, 'success'); } catch (cause) { message('order', failure(cause), 'error'); } finally { setBusy(form, false); } }
+async function orderSubmit(form) { if (!state.package || !state.token) return; const data = new FormData(form), body = { package_id: state.package.id, quantity: Number(data.get('quantity')), target: String(data.get('target') || '').trim(), notes: String(data.get('notes') || '').trim() }; if (!Number.isSafeInteger(body.quantity) || body.quantity <= 0) { message('order', 'الكمية يجب أن تكون رقمًا صحيحًا موجبًا.', 'error'); return; } if (!body.target) delete body.target; if (!body.notes) delete body.notes; setBusy(form, true); try { const result = await api('/api/orders', { method: 'POST', body, token: state.token }); $('#order-dialog').close(); $('[data-form="track"] input[name="order_id"]').value = result.order.id; if (state.route !== 'orders') { suppressOrdersRouteRefresh = true; window.location.hash = 'orders'; } renderOrderStatus(result.order); globalMessage(`تم إنشاء الطلب: ${result.order.id}`, 'success'); await loadUserOrders(); } catch (cause) { message('order', failure(cause), 'error'); } finally { setBusy(form, false); } }
 async function trackSubmit(form) { const data = new FormData(form), id = String(data.get('order_id') || '').trim(); setBusy(form, true); message('track', ''); try { const result = await api(`/api/orders/${encodeURIComponent(id)}/status`); renderOrderStatus(result.order); } catch (cause) { renderOrderStatus(null); message('track', failure(cause), 'error'); } finally { setBusy(form, false); } }
 async function depositSubmit(form) { if (!state.token) { message('deposit', 'يلزم تسجيل الدخول أولًا.', 'error'); return; } const data = new FormData(form), unit = minorUnit(state.payments?.currency), amount = Math.round(Number(data.get('amount')) * unit), body = { method: String(data.get('method') || ''), amount_minor: amount, reference: String(data.get('reference') || '').trim() }; if (!body.reference) delete body.reference; setBusy(form, true); try { const result = await api('/api/deposits', { method: 'POST', body, token: state.token }); message('deposit', `تم إرسال الإيداع للمراجعة: ${result.deposit.id}`, 'success'); } catch (cause) { message('deposit', failure(cause), 'error'); } finally { setBusy(form, false); } }
 async function logout() { try { await api('/api/auth/logout', { method: 'POST', body: {}, token: state.token }); } catch (cause) { globalMessage(failure(cause), 'error'); return; } state.token = ''; state.user = null; renderUser(); globalMessage('تم تسجيل الخروج.', 'success'); }
@@ -130,7 +146,7 @@ function click(event) {
   if (action === 'otp-send') sendOtp();
   if (action === 'order') openOrder(target.dataset.package);
   if (action === 'close-order') $('#order-dialog').close();
-  if (action === 'google') window.location.assign(workerUrl('/api/auth/google/start'));
+  if (action === 'google') { if (!sameOriginWorker) { globalMessage('يجب أن يكون الوركر على نفس أصل الموقع.', 'error'); return; } window.location.assign(workerUrl('/api/auth/google/start')); }
   if (action === 'logout') logout();
   if (action === 'copy') navigator.clipboard?.writeText(target.dataset.value).then(() => globalMessage('تم نسخ الرقم.', 'success')).catch(() => globalMessage('تعذّر النسخ تلقائيًا.', 'error'));
 }
