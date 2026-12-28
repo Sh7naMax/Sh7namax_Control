@@ -10,7 +10,8 @@ import { remoteDatabaseId } from './backup-d1.mjs';
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL('../', import.meta.url));
-const wrangler = require.resolve('wrangler/bin/wrangler.js');
+const wranglerPackage = require.resolve('wrangler/package.json');
+const wrangler = path.join(path.dirname(wranglerPackage), 'bin', 'wrangler.js');
 const script = fileURLToPath(new URL('./backup-d1.mjs', import.meta.url));
 const config = fileURLToPath(new URL('./wrangler.toml', import.meta.url));
 const schema = fileURLToPath(new URL('./schema.sql', import.meta.url));

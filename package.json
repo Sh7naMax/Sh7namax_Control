@@ -1,0 +1,14 @@
+{
+  "name": "sh7namax-control",
+  "private": true,
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test worker/backup-d1.test.mjs",
+    "worker:dev": "wrangler dev --config worker/wrangler.toml",
+    "worker:deploy": "wrangler deploy --config worker/wrangler.toml",
+    "bff:dev": "wrangler dev --config bff/wrangler.toml",
+    "bff:deploy": "wrangler deploy --config bff/wrangler.toml"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

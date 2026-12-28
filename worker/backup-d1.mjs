@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const wranglerPackage = require.resolve('wrangler/package.json');
+const wranglerExecutable = path.join(path.dirname(wranglerPackage), 'bin', 'wrangler.js');
 const configPath = fileURLToPath(new URL('./wrangler.toml', import.meta.url));
 const repoPath = path.resolve(path.dirname(configPath), '..');
 const requiredTables = ['audit_log', 'catalog_items', 'catalog_packages', 'deposits', 'orders', 'settings', 'users', 'wallets'];
@@ -91,8 +93,7 @@ function localDatabase(state, databaseId) {
 }
 
 function wrangler(args) {
-  const executable = require.resolve('wrangler/bin/wrangler.js');
-  const result = spawnSync(process.execPath, [executable, ...args], { cwd: repoPath, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 900000, env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' } });
+  const result = spawnSync(process.execPath, [wranglerExecutable, ...args], { cwd: repoPath, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 900000, env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' } });
   if (result.error) throw new Error(`تعذّر تشغيل Wrangler: ${result.error.message}`);
   if (result.status !== 0) {
     const message = `${result.stderr || ''}\n${result.stdout || ''}`.replace(/https?:\/\/[^\s]+/g, '[URL redacted]').replace(/\u001b\[[0-9;]*m/g, '').trim();

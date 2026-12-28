@@ -5,8 +5,9 @@ workers_dev = true
 
 # Replace the placeholder IDs before remote deployment; they are not secrets.
 # Apply the supplied schema with:
-# npx wrangler d1 execute sh7namax-db --local --file=./schema.sql
-# npx wrangler d1 execute sh7namax-db --remote --file=./schema.sql
+# From the repository root:
+# npx wrangler d1 execute sh7namax-db --local --config worker/wrangler.toml --file worker/schema.sql
+# npx wrangler d1 execute sh7namax-db --remote --config worker/wrangler.toml --file worker/schema.sql
 # For a same-origin site, route /api/* and /health on the site hostname to this Worker.
 # Set secrets with: npx wrangler secret put NAME (see ENV-AND-SECRETS.md).
 # If TURNSTILE_SECRET_KEY is set, auth clients send turnstile_token or CF-Turnstile-Response.
